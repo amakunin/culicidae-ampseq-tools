@@ -1,0 +1,15 @@
+input: "samplesheet.tsv"
+targets_setup: "targets.yml"
+outdir: "results"
+
+platform: "ont"
+demux_params: "-e 0.15 -O 10"
+
+skip_porechop_abi: false
+porechop_abi_params: ""
+
+skip_chopper: false
+chopper_params: "-q 16"
+
+publish_dir_mode: "copy"
+validate_params: true

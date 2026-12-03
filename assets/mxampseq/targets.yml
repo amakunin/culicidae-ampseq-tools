@@ -1,0 +1,25 @@
+- target: COI
+  cutadapt_linked_adapters: XRKTCAACMAATCATAAAGATATTGG...TGATTTTTTGGWCAYCCWGAAGTTTAX
+  consensus: savont
+  savont_mode: independent
+  savont_params: '--min-read-length 500 --max-read-length 800'
+  sintax_ref: '/path/to/MIDORI2_UNIQ_NUC_GB272_CO1_SINTAX.fasta'
+- target: ITS2
+  cutadapt_linked_adapters: XTGTGAACTGCAGGACACAT...ACCCCCTGAATTTAAGCATAX
+  consensus: savont
+  savont_mode: independent
+  savont_params: '--min-read-length 300 --max-read-length 1000'
+  sintax_ref: '/path/to/ITS2_PREFILTER_ARTH_SINTAX.fasta'
+- target: P3
+  cutadapt_linked_adapters: XCAACACCATCCAATTTGATTG...CTGTATGGACGTAACCTCCX
+  consensus: savont
+  savont_mode: independent
+  savont_params: '--min-read-length 300 --max-read-length 500'
+  sintax_ref: '/path/to/plasmv2_p3.fasta'
+- target: cytB
+  cutadapt_linked_adapters: XCCAACATCTCAGCATGATGAAA...TGAGGACAAATATCATTCTGAGGX
+  consensus: savont
+  savont_mode: independent
+  savont_params: '--min-read-length 300 --max-read-length 500'
+  sintax_ref: '/path/to/MIDORI2_UNIQ_NUC_GB272_Cytb_SINTAX.fasta'
+  
