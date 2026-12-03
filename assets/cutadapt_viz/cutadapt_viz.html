@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cutadapt match visualisation</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #233044; background: #f3f6f9; }
+  body { margin: 0; }
+  main { max-width: 1500px; margin: auto; padding: 1.5rem; }
+  h1 { margin: 0 0 .4rem; font-size: 1.8rem; }
+  h2 { font-size: 1.2rem; margin: 0 0 .75rem; }
+  p { margin: .4rem 0; }
+  .muted { color: #5d6b7c; }
+  section { background: white; border: 1px solid #dce3eb; border-radius: .6rem; padding: 1rem; margin-top: 1rem; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .88rem; }
+  th, td { padding: .5rem; border-bottom: 1px solid #e6ebf0; text-align: left; vertical-align: middle; }
+  th { color: #526174; white-space: nowrap; }
+  td.args { font-family: monospace; overflow-wrap: anywhere; max-width: 30rem; }
+  .swatch { display: inline-block; width: .8rem; height: .8rem; border-radius: 2px; margin-right: .4rem; }
+  .controls, .targets, .pagination { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: center; }
+  .targets { margin: .8rem 0; }
+  label { font-size: .9rem; }
+  select, input[type=number], button { font: inherit; border: 1px solid #b8c5d3; border-radius: .3rem; padding: .3rem .5rem; background: white; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=number] { width: 5rem; }
+  .read { border: 1px solid #dce3eb; border-radius: .4rem; margin-top: 1rem; overflow: hidden; }
+  .read-head { background: #f7f9fb; padding: .65rem .8rem; overflow-wrap: anywhere; }
+  .read-head strong { margin-right: .5rem; }
+  .badges { display: inline-flex; gap: .3rem; flex-wrap: wrap; margin-left: .5rem; }
+  .badge { color: white; padding: .12rem .4rem; border-radius: .3rem; font-size: .75rem; }
+  .sequence-scroll { overflow-x: auto; padding: .6rem .8rem; }
+  .line { width: max-content; margin-bottom: .65rem; font: 13px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .ruler, .sequence { white-space: pre; margin: 0; font: inherit; }
+  .ruler { color: #687889; }
+  .overlap { background: repeating-linear-gradient(135deg, #c0c6ce 0 2px, #f1f3f5 2px 4px); }
+  .lane { height: 1.05em; position: relative; }
+  .bar { position: absolute; top: .18em; height: .65em; border-radius: 2px; opacity: .85; }
+  .pagination { margin-top: .8rem; }
+  .histogram { display: block; width: 100px; height: 28px; }
+  .empty { color: #687889; padding: 1rem 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cutadapt match visualisation</h1>
+  <p id="metadata" class="muted"></p>
+  <noscript>This report requires JavaScript to display reads and matches.</noscript>
+  <section>
+    <h2>Target summary</h2>
+    <label>Colourmap <select id="palette"><option value="paired">Paired</option><option value="distinct">Distinct</option></select></label>
+    <div class="scroll"><table>
+      <thead><tr><th>Target</th><th>Cutadapt arguments</th><th>Reads matched</th><th>Matches + / −</th><th>Errors (matches)</th><th>Relative starts</th></tr></thead>
+      <tbody id="summary"></tbody>
+    </table></div>
+    <p class="muted">Histogram: match starts in 10 bins from 0 to 100% of read length. Strand and error counts are per match.</p>
+  </section>
+  <section>
+    <h2>Reads</h2>
+    <div id="targets" class="targets"></div>
+    <div class="controls">
+      <label>Filter <select id="filter"><option value="all">All reads</option><option value="matched">Any match</option><option value="unmatched">No match</option><option value="overlap">Has overlap</option></select></label>
+      <label>Sort <select id="sort"><option value="input">Input order</option><option value="length">Length (longest first)</option><option value="matches">Number of matches (most first)</option></select></label>
+      <label>Wrap width <input id="wrap" type="number" min="10" max="500" step="1" value="100"></label>
+    </div>
+    <p class="muted">Filters and sorting use all matches; target toggles control what is shown. Coordinates are 1-based inclusive in labels.</p>
+    <div class="pagination"><button id="prev" type="button">Previous</button><span id="page"></span><button id="next" type="button">Next</button></div>
+    <div id="reads"></div>
+  </section>
+</main>
+<script id="report-data" type="application/json">__CUTADAPT_VIZ_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("report-data").textContent);
+const paired = ["#1f77b4", "#aec7e8", "#ff7f0e", "#ffbb78", "#2ca02c", "#98df8a", "#d62728", "#ff9896",
+  "#9467bd", "#c5b0d5", "#8c564b", "#c49c94", "#e377c2", "#f7b6d2", "#7f7f7f", "#c7c7c7",
+  "#bcbd22", "#dbdb8d", "#17becf", "#9edae5"];
+const palettes = {
+  paired,
+  distinct: ["#0072b2", "#e69f00", "#009e73", "#cc79a7", "#d55e00", "#56b4e9", "#f0e442", "#000000", ...paired]
+};
+function normalizeColor(color) {
+  return color.length === 4 ? `#${[...color.slice(1)].map(char => char + char).join("")}` : color;
+}
+const colors = new Map(data.targets.map((target, i) => [target.name, normalizeColor(target.color || paired[i % paired.length])]));
+const colorElements = new Map();
+const readById = new Map(data.reads.map(read => [read.clean_id, read]));
+const matchesById = new Map(data.reads.map(read => [read.clean_id, []]));
+for (const match of data.matches) matchesById.get(match.clean_id).push(match);
+const visible = new Set(data.targets.map(target => target.name));
+const filter = document.getElementById("filter");
+const sort = document.getElementById("sort");
+const wrap = document.getElementById("wrap");
+const readContainer = document.getElementById("reads");
+const previous = document.getElementById("prev");
+const next = document.getElementById("next");
+let page = 0;
+const pageSize = 100;
+
+function element(tag, text, className) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
+
+document.getElementById("metadata").textContent =
+  `Input: ${data.input} · ${data.reads.length} reads processed (input total not counted) · cutadapt ${data.version}`;
+for (const target of data.targets) {
+  const color = colors.get(target.name);
+  const targetMatches = data.matches.filter(match => match.target === target.name);
+  const matchedReads = new Set(targetMatches.map(match => match.clean_id)).size;
+  const errors = new Map();
+  const bins = Array(10).fill(0);
+  for (const match of targetMatches) {
+    errors.set(match.errors, (errors.get(match.errors) || 0) + 1);
+    const length = readById.get(match.clean_id).seq.length;
+    if (length) bins[Math.min(9, Math.floor(10 * match.start / length))]++;
+  }
+  const row = element("tr");
+  const name = element("td");
+  const swatch = element("span", undefined, "swatch");
+  swatch.style.backgroundColor = color;
+  name.append(swatch, document.createTextNode(target.name));
+  row.append(name, element("td", target.args, "args"),
+    element("td", `${matchedReads} / ${data.reads.length} (${(100 * matchedReads / data.reads.length).toFixed(1)}%)`),
+    element("td", `${targetMatches.filter(match => match.strand === "+").length} / ${targetMatches.filter(match => match.strand === "-").length}`),
+    element("td", [...errors].sort((a, b) => a[0] - b[0]).map(([error, count]) => `${error}: ${count}`).join(", ") || "—"));
+  const chartCell = element("td");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 100 28");
+  svg.setAttribute("class", "histogram");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `Relative match starts: ${bins.join(", ")}`);
+  const max = Math.max(1, ...bins);
+  bins.forEach((value, i) => {
+    const bar = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    const height = 26 * value / max;
+    for (const [key, val] of Object.entries({x: i * 10, y: 27 - height, width: 8, height, fill: color})) bar.setAttribute(key, val);
+    svg.append(bar);
+  });
+  chartCell.append(svg);
+  row.append(chartCell);
+  document.getElementById("summary").append(row);
+  const label = element("label");
+  const checkbox = element("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = true;
+  checkbox.addEventListener("change", () => {
+    if (checkbox.checked) visible.add(target.name); else visible.delete(target.name);
+    render();
+  });
+  const targetSwatch = element("span", undefined, "swatch");
+  targetSwatch.style.backgroundColor = color;
+  label.append(checkbox, targetSwatch, document.createTextNode(target.name));
+  document.getElementById("targets").append(label);
+  colorElements.set(target.name, {swatch, targetSwatch, svg});
+  const option = element("option", `Has target ${target.name}`);
+  option.value = `target:${target.name}`;
+  filter.append(option);
+}
+
+function hasOverlap(matches) {
+  const sorted = [...matches].sort((a, b) => a.start - b.start);
+  let end = -1;
+  for (const match of sorted) {
+    if (match.start < end && match.start < match.end) return true;
+    end = Math.max(end, match.end);
+  }
+  return false;
+}
+
+function filteredReads() {
+  const choice = filter.value;
+  const reads = data.reads.filter(read => {
+    const matches = matchesById.get(read.clean_id);
+    if (choice === "matched") return matches.length > 0;
+    if (choice === "unmatched") return matches.length === 0;
+    if (choice === "overlap") return hasOverlap(matches);
+    if (choice.startsWith("target:")) return matches.some(match => match.target === choice.slice(7));
+    return true;
+  });
+  if (sort.value === "length") reads.sort((a, b) => b.seq.length - a.seq.length || a.idx - b.idx);
+  if (sort.value === "matches") reads.sort((a, b) => matchesById.get(b.clean_id).length - matchesById.get(a.clean_id).length || a.idx - b.idx);
+  return reads;
+}
+
+function tooltip(match) {
+  return `${match.target} · adapter ${match.adapter_name} · ${match.start + 1}–${match.end} · errors ${match.errors} · strand ${match.strand} · matched sequence ${match.matched_seq}`;
+}
+
+function packLanes(matches) {
+  const ends = [];
+  return [...matches].filter(match => match.end > match.start).sort((a, b) => a.start - b.start || a.end - b.end).map(match => {
+    let lane = ends.findIndex(end => end <= match.start);
+    if (lane === -1) lane = ends.length;
+    ends[lane] = match.end;
+    return {match, lane};
+  });
+}
+
+function addRead(read, width) {
+  const matches = matchesById.get(read.clean_id).filter(match => visible.has(match.target));
+  const packed = packLanes(matches);
+  const panel = element("article", undefined, "read");
+  const heading = element("div", undefined, "read-head");
+  heading.title = read.header;
+  heading.append(element("strong", read.orig_id), document.createTextNode(`${read.seq.length} nt`));
+  const badges = element("span", undefined, "badges");
+  for (const match of matches) {
+    const badge = element("span", `${match.target} ${match.start + 1}–${match.end} ${match.strand}`, "badge");
+    const color = colors.get(match.target);
+    badge.style.backgroundColor = color;
+    const rgb = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
+    if (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] > 150) badge.style.color = "#18202a";
+    badge.title = tooltip(match);
+    badges.append(badge);
+  }
+  heading.append(badges);
+  panel.append(heading);
+  const scroll = element("div", undefined, "sequence-scroll");
+  for (let offset = 0; offset < read.seq.length; offset += width) {
+    const end = Math.min(offset + width, read.seq.length);
+    const line = element("div", undefined, "line");
+    const ruler = Array(end - offset).fill(" ");
+    for (let pos = offset; pos < end; pos++) {
+      if (pos === offset || (pos + 1) % 10 === 0) {
+        const label = String(pos + 1);
+        for (let i = 0; i < label.length && pos - offset + i < ruler.length; i++) ruler[pos - offset + i] = label[i];
+      }
+    }
+    line.append(element("pre", ruler.join(""), "ruler"));
+    const sequence = element("pre", undefined, "sequence");
+    const relevant = matches.filter(match => match.start < end && match.end > offset);
+    const points = [...new Set([offset, end, ...relevant.flatMap(match => [Math.max(offset, match.start), Math.min(end, match.end)])])].sort((a, b) => a - b);
+    for (let i = 0; i < points.length - 1; i++) {
+      const start = points[i], stop = points[i + 1];
+      const covering = relevant.filter(match => match.start < stop && match.end > start);
+      const span = element("span", read.seq.slice(start, stop));
+      const coveredTargets = new Set(covering.map(match => match.target));
+      if (coveredTargets.size > 1) span.className = "overlap";
+      else if (covering.length) span.style.backgroundColor = `${colors.get(covering[0].target)}55`;
+      if (covering.length) span.title = covering.map(tooltip).join("\n");
+      sequence.append(span);
+    }
+    line.append(sequence);
+    const lineMatches = packed.filter(({match}) => match.start < end && match.end > offset);
+    const laneCount = lineMatches.length ? Math.max(...lineMatches.map(item => item.lane)) + 1 : 0;
+    for (let laneIndex = 0; laneIndex < laneCount; laneIndex++) {
+      const lane = element("div", undefined, "lane");
+      lane.style.width = `${end - offset}ch`;
+      for (const {match} of lineMatches.filter(item => item.lane === laneIndex)) {
+        const bar = element("span", undefined, "bar");
+        bar.style.left = `${Math.max(match.start, offset) - offset}ch`;
+        bar.style.width = `${Math.min(match.end, end) - Math.max(match.start, offset)}ch`;
+        bar.style.backgroundColor = colors.get(match.target);
+        bar.title = tooltip(match);
+        lane.append(bar);
+      }
+      line.append(lane);
+    }
+    scroll.append(line);
+  }
+  panel.append(scroll);
+  return panel;
+}
+
+function render() {
+  const reads = filteredReads();
+  const pages = Math.max(1, Math.ceil(reads.length / pageSize));
+  page = Math.min(page, pages - 1);
+  const width = Math.min(500, Math.max(10, Math.floor(Number(wrap.value)) || 100));
+  document.getElementById("page").textContent = `Page ${page + 1} of ${pages} · ${reads.length} reads`;
+  previous.disabled = page === 0;
+  next.disabled = page >= pages - 1;
+  readContainer.replaceChildren();
+  if (!reads.length) readContainer.append(element("p", "No reads match this filter.", "empty"));
+  for (const read of reads.slice(page * pageSize, (page + 1) * pageSize)) readContainer.append(addRead(read, width));
+}
+for (const control of [filter, sort]) control.addEventListener("change", () => { page = 0; render(); });
+document.getElementById("palette").addEventListener("change", event => {
+  const palette = palettes[event.target.value];
+  data.targets.forEach((target, i) => {
+    const color = normalizeColor(target.color || palette[i % palette.length]);
+    colors.set(target.name, color);
+    const {swatch, targetSwatch, svg} = colorElements.get(target.name);
+    swatch.style.backgroundColor = color;
+    targetSwatch.style.backgroundColor = color;
+    svg.querySelectorAll("rect").forEach(bar => bar.setAttribute("fill", color));
+  });
+  render();
+});
+wrap.addEventListener("change", () => {
+  wrap.value = Math.min(500, Math.max(10, Math.floor(Number(wrap.value)) || 100));
+  render();
+});
+previous.addEventListener("click", () => { page--; render(); });
+next.addEventListener("click", () => { page++; render(); });
+render();
+</script>
+</body>
+</html>
