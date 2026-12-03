@@ -1,0 +1,24 @@
+[arrangement]
+name = "Hebert_minimal_barcoding"
+kit = "Hebert"
+
+mask1_front = "GGTAG"
+mask1_rear = "TCGGCATTCCTGCTGAACCGCTCTTCCGATCT"
+
+# Barcode sequences
+barcode1_pattern = "Hebert_R_bc%02i"
+first_index = 1
+last_index = 8
+rear_only_barcodes = true
+
+## Scoring options
+[scoring]
+max_barcode_penalty = 0
+barcode_end_proximity = 100
+min_barcode_penalty_dist = 5
+min_separation_only_dist = 10
+flank_left_pad = 0
+flank_right_pad = 0
+front_barcode_window = 175
+rear_barcode_window = 175
+midstrand_flank_score = 0.95
