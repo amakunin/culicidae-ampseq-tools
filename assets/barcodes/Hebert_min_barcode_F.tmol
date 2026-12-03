@@ -9,7 +9,6 @@ mask1_rear = "ACACTCTTTCCCTACACGACGCTCTTCCGATCT"
 barcode1_pattern = "Hebert_F_bc%02i"
 first_index = 1
 last_index = 12
-rear_only_barcodes = true
 
 ## Scoring options
 [scoring]

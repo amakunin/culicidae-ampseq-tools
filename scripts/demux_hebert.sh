@@ -38,6 +38,28 @@ done
 work="$outdir/work"
 mkdir -p "$work"
 
+demux_f() {
+    "$dorado" demux \
+        --emit-fastq \
+        --barcode-arrangement "$bcdir/Hebert_min_barcode_F.tmol" \
+        --kit-name Hebert \
+        --barcode-sequences "$bcdir/Hebert_min_barcode_F.fasta" \
+        --threads "$threads" \
+        --output-dir "$2" \
+        "$1"
+}
+
+demux_r() {
+    "$dorado" demux \
+        --emit-fastq \
+        --barcode-arrangement "$bcdir/Hebert_min_barcode_R.tmol" \
+        --kit-name Hebert \
+        --barcode-sequences "$bcdir/Hebert_min_barcode_R.fasta" \
+        --threads "$threads" \
+        --output-dir "$2" \
+        "$1"
+}
+
 ###############################################################################
 # Stage 1: ONT kit demultiplex - plate barcodes
 ###############################################################################
@@ -50,68 +72,41 @@ mkdir -p "$work"
     "$input"
 
 ###############################################################################
-# Stage 2: Hebert R barcodes at read end for two orientations - row barcodes
+# Stage 2: Hebert F barcodes at both ends - col barcodes
 ###############################################################################
 
-# Hebert R demux of one FASTQ into a directory
-demux_r() {
-    "$dorado" demux \
-        --emit-fastq \
-        --barcode-arrangement "$bcdir/Hebert_min_barcode_R.tmol" \
-        --kit-name Hebert \
-        --barcode-sequences "$bcdir/Hebert_min_barcode_R.fasta" \
-        --threads "$threads" \
-        --output-dir "$2" \
-        "$1"
-}
-
 for file in "$work"/1_ont/*barcode*.fastq; do
+    # skip ONT unclassified reads
     [[ "$file" != *unclassified* ]] || continue
-    barcode=${file##*_}
-    barcode=${barcode%.fastq}
-    rrdir="$work/2_rr/$barcode"
+    ont_barcode=${file##*_}
+    ont_barcode=${ont_barcode%.fastq}
+    fdir="$work/2_f/ont_$ont_barcode"
+
+    demux_f "$file" "$fdir"
+
+done
+
+###############################################################################
+# Stage 3: Hebert R barcodes at both ends - row barcodes
+###############################################################################
+
+for file in "$work"/2_f/*/*.fastq; do
+    ## skip Hebert F unclassified reads
+    # [[ "$file" != *unclassified* ]] || continue
+    ont_barcode=$(basename "$(dirname "$file")")
+    f_barcode=${file##*_}
+    f_barcode=${f_barcode%.fastq}
+    rrdir="$work/3_rr/${ont_barcode}_${f_barcode}"
 
     demux_r "$file" "$rrdir"
 
-    # reads without a start barcode: reverse complement and look again
-    for unclass in "$rrdir"/*unclassified.fastq; do
-        seqtk seq -r "$unclass" > "$rrdir/unclassified_rc.fastq"
-        demux_r "$rrdir/unclassified_rc.fastq" "$work/3_rf/$barcode"
-        rm "$unclass" "$rrdir/unclassified_rc.fastq"
-    done
-done
+    ## reverse complement unclassified reads and demux again
+    # for unclass in "$rrdir"/*unclassified.fastq; do
+    #     seqtk seq -r "$unclass" > "$rrdir/unclassified_rc.fastq"
+    #     demux_r "$rrdir/unclassified_rc.fastq" "$work/3_rf/$barcode"
+    #     rm "$unclass" "$rrdir/unclassified_rc.fastq"
+    # done
 
-###############################################################################
-# Stage 3: Hebert F barcodes at read end - col barcodes
-# all reads from Stage 2 should have Hebert F at start of read,
-# so reverse complement before and after is needed
-###############################################################################
-
-# Hebert R demux of one FASTQ into a directory
-demux_f() {
-    "$dorado" demux \
-        --emit-fastq \
-        --barcode-arrangement "$bcdir/Hebert_min_barcode_F.tmol" \
-        --kit-name Hebert \
-        --barcode-sequences "$bcdir/Hebert_min_barcode_F.fasta" \
-        --threads "$threads" \
-        --output-dir "$2" \
-        "$1"
-}
-
-# concatenate rr and rf into 4_f directory
-mkdir -p "$work/4_f"
-for file in "$work"/2_rr/*/*.fastq "$work"/3_rf/*/*.fastq; do
-    ont_barcode=$(basename "$(dirname "$file")")
-    r_barcode=${file##*_}
-    r_barcode=${r_barcode%.fastq}
-    cat "$file" >> "$work/4_f/ont_${ont_barcode}_${r_barcode}.fastq"
-done
-
-for file in "$work/4_f"/*.fastq; do
-    ont_r_barcode=$(basename "$file" .fastq)
-    seqtk seq -r "$file" > "$file"_rc.fastq
-    demux_f "$file"_rc.fastq "$work/4_f/$ont_r_barcode"
 done
 
 ###############################################################################
@@ -124,13 +119,15 @@ for file in "$work"/1_ont/*unclassified.fastq; do
     cat "$file" >> "$outdir/unclassified.fastq"
 done
 
-for file in "$work/4_f"/*/*.fastq; do
-    ont_r_barcode=$(basename "$(dirname "$file")")
-    f_barcode=${file##*_}
-    f_barcode=${f_barcode%.fastq}
-    cp -v "$file" "$outdir/${ont_r_barcode}_${f_barcode}.fastq"
+echo 'flattening demultiplexed reads'
+for file in "$work"/3_rr/*/*.fastq; do
+    ont_f_barcode=$(basename "$(dirname "$file")")
+    r_barcode=${file##*_}
+    r_barcode=${r_barcode%.fastq}
+    cp -v "$file" "$outdir/${ont_f_barcode}_${r_barcode}.fastq"
 done
 
+echo "saving counts to ${outdir}/demux_stats.txt and compressing demultiplexed reads"
 : > "$outdir/demux_stats.txt"
 for file in "$outdir"/*.fastq; do
     printf '%s\t%s\n' "$(basename "$file" .fastq)" "$(( $(wc -l < "$file") / 4 ))" \

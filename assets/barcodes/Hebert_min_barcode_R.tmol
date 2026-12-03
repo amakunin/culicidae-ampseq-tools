@@ -4,9 +4,12 @@ kit = "Hebert"
 
 mask1_front = "GGTAG"
 mask1_rear = "TCGGCATTCCTGCTGAACCGCTCTTCCGATCT"
+mask2_front = "GGTAG"
+mask2_rear = "TCGGCATTCCTGCTGAACCGCTCTTCCGATCT"
 
 # Barcode sequences
 barcode1_pattern = "Hebert_R_bc%02i"
+barcode2_pattern = "Hebert_R_bc%02i"
 first_index = 1
 last_index = 8
 rear_only_barcodes = true
