@@ -1,0 +1,8 @@
+/synthetic.fastq
+/truth.tsv
+/adversarial.fastq
+/adversarial_truth.tsv
+/results/
+/results-*/
+__pycache__/
+*.pyc

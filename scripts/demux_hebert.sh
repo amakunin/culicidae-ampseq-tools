@@ -35,6 +35,12 @@ for end in F R; do
 done
 [ ! -e "$outdir" ] || { echo "Output directory exists, terminating: $outdir" >&2; exit 1; }
 
+if [ "$keep" -eq 1 ]; then
+    mkdir -p "$outdir"/cutadapt_info
+    mkdir -p "$outdir"/cutadapt_viz
+    cat_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/.."
+fi
+
 work="$outdir/work"
 mkdir -p "$work"
 
@@ -42,8 +48,9 @@ demux_f() {
     "$dorado" demux \
         --emit-fastq \
         --barcode-arrangement "$bcdir/Hebert_min_barcode_F.tmol" \
-        --kit-name Hebert \
         --barcode-sequences "$bcdir/Hebert_min_barcode_F.fasta" \
+        --kit-name Hebert \
+        --no-trim \
         --threads "$threads" \
         --output-dir "$2" \
         "$1"
@@ -55,6 +62,7 @@ demux_r() {
         --barcode-arrangement "$bcdir/Hebert_min_barcode_R.tmol" \
         --kit-name Hebert \
         --barcode-sequences "$bcdir/Hebert_min_barcode_R.fasta" \
+        --no-trim \
         --threads "$threads" \
         --output-dir "$2" \
         "$1"
@@ -68,6 +76,7 @@ demux_r() {
     --emit-fastq \
     --kit-name SQK-NBD114-24 \
     --threads "$threads" \
+    --no-trim \
     --output-dir "$work/1_ont" \
     "$input"
 
@@ -81,6 +90,14 @@ for file in "$work"/1_ont/*barcode*.fastq; do
     ont_barcode=${file##*_}
     ont_barcode=${ont_barcode%.fastq}
     fdir="$work/2_f/ont_$ont_barcode"
+
+    # cutadapt_viz diagnostics for ONT demux results
+    # if [ "$keep" -eq 1 ]; then
+    #     python "$cat_dir/scripts/cutadapt_viz.py" --reads "$file" \
+    #         --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
+    #         --outdir "$outdir/cutadapt_info/$ont_barcode" \
+    #         --html "$outdir/cutadapt_viz/$ont_barcode.html" 
+    # fi
 
     demux_f "$file" "$fdir"
 
@@ -113,10 +130,12 @@ done
 # Stage 4: flatten, count, compress
 ###############################################################################
 
+mkdir -p "$outdir"/fastq
+
 echo 'concatenating ONT unclassified reads'
-: > "$outdir/unclassified.fastq"
+: > "$outdir/fastq/unclassified.fastq"
 for file in "$work"/1_ont/*unclassified.fastq; do
-    cat "$file" >> "$outdir/unclassified.fastq"
+    cat "$file" >> "$outdir/fastq/unclassified.fastq"
 done
 
 echo 'flattening demultiplexed reads'
@@ -124,15 +143,32 @@ for file in "$work"/3_rr/*/*.fastq; do
     ont_f_barcode=$(basename "$(dirname "$file")")
     r_barcode=${file##*_}
     r_barcode=${r_barcode%.fastq}
-    cp -v "$file" "$outdir/${ont_f_barcode}_${r_barcode}.fastq"
+    cp "$file" "$outdir/fastq/${ont_f_barcode}_${r_barcode}.fastq"
+    # cutadapt -e 0.1 -O 25 \
+    #     -g 'F_R=ACACTCTTTCCCTACACGACGCTCTTCCGATCT...AGATCGGAAGAGCGGTTCAGCAGGAATGCCGA' \
+    #     --revcomp \
+    #     --untrimmed-output "$outdir/fastq/${ont_f_barcode}_${r_barcode}.fastq" \
+    #     -o "$outdir/fastq/untrimmed.${ont_f_barcode}_${r_barcode}.fastq" "$file"
 done
 
 echo "saving counts to ${outdir}/demux_stats.txt and compressing demultiplexed reads"
 : > "$outdir/demux_stats.txt"
-for file in "$outdir"/*.fastq; do
-    printf '%s\t%s\n' "$(basename "$file" .fastq)" "$(( $(wc -l < "$file") / 4 ))" \
+for file in "$outdir"/fastq/*.fastq; do
+    ont_f_r_barcode=$(basename "$file" .fastq)
+    printf '%s\t%s\n' "$ont_f_r_barcode" "$(( $(wc -l < "$file") / 4 ))" \
         >> "$outdir/demux_stats.txt"
-    # gzip -v "$file"
+    # keeping intermediates triggers cutadapt visualisation
+    if [ "$keep" -eq 1 ]; then
+        # limiting cutadapt_viz to ont_barcode02* for now
+        if [[ $ont_f_r_barcode == ont_barcode02* ]]; then
+            python "$cat_dir/scripts/cutadapt_viz.py" \
+                --reads "$file" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
+                --outdir "$outdir/cutadapt_info/$ont_f_r_barcode" \
+                --html "$outdir/cutadapt_viz/$ont_f_r_barcode.html"
+        fi
+    else
+        gzip -v "$file"
+    fi
 done
 
 if [ "$keep" -eq 0 ]; then
