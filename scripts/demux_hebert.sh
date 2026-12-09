@@ -18,12 +18,13 @@ while [ $# -gt 0 ]; do
         --dorado) dorado="$2"; shift 2 ;;
         --threads) threads="$2"; shift 2 ;;
         --keep-intermediates) keep=1; shift ;;
+        --cutadapt-viz) viz=1; shift ;;
         *) usage ;;
     esac
 done
 [ -n "$input" ] && [ -n "$outdir" ] || usage
 
-for tool in "$dorado" seqtk cutadapt; do
+for tool in "$dorado" cutadapt; do
     command -v "$tool" > /dev/null || { echo "Required tool not found: $tool" >&2; exit 1; }
 done
 version=$("$dorado" -v 2>&1) || { echo "Failed to get Dorado version" >&2; exit 1; }
@@ -37,7 +38,7 @@ for end in F R; do
 done
 [ ! -e "$outdir" ] || { echo "Output directory exists, terminating: $outdir" >&2; exit 1; }
 
-if [ "$keep" -eq 1 ]; then
+if [ "$viz" -eq 1 ]; then
     mkdir -p "$outdir"/cutadapt_info
     mkdir -p "$outdir"/cutadapt_viz
     cat_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/.."
@@ -94,7 +95,7 @@ for file in "$work"/1_ont/*barcode*.fastq; do
     fdir="$work/2_f/ont_$ont_barcode"
 
     # cutadapt_viz diagnostics for ONT demux results
-    # if [ "$keep" -eq 1 ]; then
+    # if [ "$viz" -eq 1 ]; then
     #     python "$cat_dir/scripts/cutadapt_viz.py" --reads "$file" \
     #         --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
     #         --outdir "$outdir/cutadapt_info/$ont_barcode" \
@@ -115,16 +116,9 @@ for file in "$work"/2_f/*/*.fastq; do
     ont_barcode=$(basename "$(dirname "$file")")
     f_barcode=${file##*_}
     f_barcode=${f_barcode%.fastq}
-    rrdir="$work/3_rr/${ont_barcode}_${f_barcode}"
+    rdir="$work/3_r/${ont_barcode}_${f_barcode}"
 
-    demux_r "$file" "$rrdir"
-
-    ## reverse complement unclassified reads and demux again
-    # for unclass in "$rrdir"/*unclassified.fastq; do
-    #     seqtk seq -r "$unclass" > "$rrdir/unclassified_rc.fastq"
-    #     demux_r "$rrdir/unclassified_rc.fastq" "$work/3_rf/$barcode"
-    #     rm "$unclass" "$rrdir/unclassified_rc.fastq"
-    # done
+    demux_r "$file" "$rdir"
 
 done
 
@@ -141,7 +135,7 @@ for file in "$work"/1_ont/*unclassified.fastq; do
 done
 
 echo 'flattening demultiplexed reads'
-for file in "$work"/3_rr/*/*.fastq; do
+for file in "$work"/3_r/*/*.fastq; do
     ont_f_barcode=$(basename "$(dirname "$file")")
     r_barcode=${file##*_}
     r_barcode=${r_barcode%.fastq}
@@ -161,8 +155,7 @@ for file in "$outdir"/fastq/*.fastq; do
     ont_f_r_barcode=$(basename "$file" .fastq)
     printf '%s\t%s\n' "$ont_f_r_barcode" "$(( $(wc -l < "$file") / 4 ))" \
         >> "$outdir/demux_stats.txt"
-    # keeping intermediates triggers cutadapt visualisation
-    if [ "$keep" -eq 1 ]; then
+    if [ "$viz" -eq 1 ]; then
         # limiting cutadapt_viz to unclassified reads for now
         if [[ $ont_f_r_barcode == *unclassified* ]] || [[ $ont_f_r_barcode == *untrimmed* ]]; then
             if [[ $(wc -l < "$file") -gt 0 ]]; then
@@ -172,7 +165,9 @@ for file in "$outdir"/fastq/*.fastq; do
                     --html "$outdir/cutadapt_viz/$ont_f_r_barcode.html"
             fi
         fi
-    else
+    fi
+    # compress the fastq file if not keeping intermediates
+    if [[ "$keep" -eq 0 ]]; then
         gzip -v "$file"
     fi
 done
