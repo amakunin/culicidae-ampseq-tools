@@ -23,9 +23,11 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$input" ] && [ -n "$outdir" ] || usage
 
-for tool in "$dorado" seqtk; do
+for tool in "$dorado" seqtk cutadapt; do
     command -v "$tool" > /dev/null || { echo "Required tool not found: $tool" >&2; exit 1; }
 done
+version=$("$dorado" -v 2>&1) || { echo "Failed to get Dorado version" >&2; exit 1; }
+grep -q '^0' <<< "$version" || { echo "Unsupported Dorado version: $version, only v.0.* is supported" >&2; exit 1; }
 [ -f "$input" ] || { echo "Input FASTQ not found: $input" >&2; exit 1; }
 for end in F R; do
     for ext in tmol fasta; do
@@ -143,12 +145,14 @@ for file in "$work"/3_rr/*/*.fastq; do
     ont_f_barcode=$(basename "$(dirname "$file")")
     r_barcode=${file##*_}
     r_barcode=${r_barcode%.fastq}
-    cp "$file" "$outdir/fastq/${ont_f_barcode}_${r_barcode}.fastq"
-    # cutadapt -e 0.1 -O 25 \
-    #     -g 'F_R=ACACTCTTTCCCTACACGACGCTCTTCCGATCT...AGATCGGAAGAGCGGTTCAGCAGGAATGCCGA' \
-    #     --revcomp \
-    #     --untrimmed-output "$outdir/fastq/${ont_f_barcode}_${r_barcode}.fastq" \
-    #     -o "$outdir/fastq/untrimmed.${ont_f_barcode}_${r_barcode}.fastq" "$file"
+    ## old version - no adapter trimming
+    # cp "$file" "$outdir/fastq/${ont_f_barcode}_${r_barcode}.fastq"
+    # trim Hebert adapters while flattening the reads
+    cutadapt -e 0.1 -O 25 \
+        -g 'F_R=ACACTCTTTCCCTACACGACGCTCTTCCGATCT...AGATCGGAAGAGCGGTTCAGCAGGAATGCCGA' \
+        --revcomp \
+        --untrimmed-output "$outdir/fastq/untrimmed.${ont_f_barcode}_${r_barcode}.fastq" \
+        -o "$outdir/fastq/trimmed.${ont_f_barcode}_${r_barcode}.fastq" "$file"
 done
 
 echo "saving counts to ${outdir}/demux_stats.txt and compressing demultiplexed reads"
@@ -159,12 +163,14 @@ for file in "$outdir"/fastq/*.fastq; do
         >> "$outdir/demux_stats.txt"
     # keeping intermediates triggers cutadapt visualisation
     if [ "$keep" -eq 1 ]; then
-        # limiting cutadapt_viz to ont_barcode02* for now
-        if [[ $ont_f_r_barcode == ont_barcode02* ]]; then
-            python "$cat_dir/scripts/cutadapt_viz.py" \
-                --reads "$file" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
-                --outdir "$outdir/cutadapt_info/$ont_f_r_barcode" \
-                --html "$outdir/cutadapt_viz/$ont_f_r_barcode.html"
+        # limiting cutadapt_viz to unclassified reads for now
+        if [[ $ont_f_r_barcode == *unclassified* ]] || [[ $ont_f_r_barcode == *untrimmed* ]]; then
+            if [[ $(wc -l < "$file") -gt 0 ]]; then
+                python "$cat_dir/scripts/cutadapt_viz.py" \
+                    --reads "$file" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
+                    --outdir "$outdir/cutadapt_info/$ont_f_r_barcode" \
+                    --html "$outdir/cutadapt_viz/$ont_f_r_barcode.html"
+            fi
         fi
     else
         gzip -v "$file"
