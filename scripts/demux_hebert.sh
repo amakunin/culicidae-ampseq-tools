@@ -133,8 +133,14 @@ echo 'concatenating ONT unclassified reads'
 for file in "$work"/1_ont/*unclassified.fastq; do
     cat "$file" >> "$outdir/fastq/unclassified.fastq"
 done
+if [[ $(wc -l < "$outdir/fastq/unclassified.fastq") -gt 0 ]]; then
+    python "$cat_dir/scripts/cutadapt_viz.py" \
+        --reads "$outdir/fastq/unclassified.fastq" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
+        --outdir "$outdir/cutadapt_info/unclassified" \
+        --html "$outdir/cutadapt_viz/unclassified.html"
+fi
 
-echo 'flattening demultiplexed reads'
+echo 'flattening and trimming demultiplexed reads'
 for file in "$work"/3_r/*/*.fastq; do
     ont_f_barcode=$(basename "$(dirname "$file")")
     r_barcode=${file##*_}
@@ -151,8 +157,10 @@ for file in "$work"/3_r/*/*.fastq; do
             fi
         fi
     fi
+
     ## old version - no adapter trimming
     # cp "$file" "$outdir/fastq/${ont_f_barcode}_${r_barcode}.fastq"
+    
     # trim Hebert adapters while flattening the reads
     cutadapt -e 0.1 -O 25 \
         -g 'F_R=ACACTCTTTCCCTACACGACGCTCTTCCGATCT...AGATCGGAAGAGCGGTTCAGCAGGAATGCCGA' \

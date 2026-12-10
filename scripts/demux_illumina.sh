@@ -5,7 +5,7 @@ set -euo pipefail
 shopt -s nullglob
 
 usage() {
-    echo "Usage: $0 --input FASTQ --output-dir DIR [--dorado PATH] [--threads N] [--keep-intermediates]" >&2
+    echo "Usage: $0 --input FASTQ --output-dir DIR [--dorado PATH] [--threads N] [--keep-intermediates] [--cutadapt-viz]" >&2
     exit 1
 }
 
@@ -18,14 +18,17 @@ while [ $# -gt 0 ]; do
         --dorado) dorado="$2"; shift 2 ;;
         --threads) threads="$2"; shift 2 ;;
         --keep-intermediates) keep=1; shift ;;
+        --cutadapt-viz) viz=1; shift ;;
         *) usage ;;
     esac
 done
 [ -n "$input" ] && [ -n "$outdir" ] || usage
 
-for tool in "$dorado" seqtk; do
+for tool in "$dorado" cutadapt; do
     command -v "$tool" > /dev/null || { echo "Required tool not found: $tool" >&2; exit 1; }
 done
+version=$("$dorado" -v 2>&1) || { echo "Failed to get Dorado version" >&2; exit 1; }
+grep -q '^0' <<< "$version" || { echo "Unsupported Dorado version: $version, only v.0.* is supported" >&2; exit 1; }
 [ -f "$input" ] || { echo "Input FASTQ not found: $input" >&2; exit 1; }
 for end in F R; do
     for ext in tmol fasta; do
@@ -35,6 +38,11 @@ for end in F R; do
 done
 [ ! -e "$outdir" ] || { echo "Output directory exists, terminating: $outdir" >&2; exit 1; }
 
+if [ "$viz" -eq 1 ]; then
+    mkdir -p "$outdir"/cutadapt_info
+    mkdir -p "$outdir"/cutadapt_viz
+    cat_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/.."
+fi
 work="$outdir/work"
 mkdir -p "$work"
 
@@ -46,6 +54,7 @@ demux_sanger() {
         --kit-name SciOps \
         --barcode-sequences "$bcdir/Sanger_custom_barcode_$3.fasta" \
         --threads "$threads" \
+        --no-trim \
         --output-dir "$2" \
         "$1"
 }
@@ -54,25 +63,18 @@ demux_sanger() {
 # Stage 1: F barcodes (i5, fewer barcodes so faster than R first)
 ###############################################################################
 
-# ff: F barcode found at read end
-demux_sanger "$input" "$work/1_ff" F
-
-# fr: reverse complement the rest, so that a barcode that was at read start
-# is now at the end
-for unclass in "$work"/1_ff/*unclassified.fastq; do
-    seqtk seq -r "$unclass" > "$work/unclassified_rc.fastq"
-done
-demux_sanger "$work/unclassified_rc.fastq" "$work/1_fr" F
+demux_sanger "$input" "$work/1_f" F
 
 ###############################################################################
 # Stage 2: R barcodes (i7, 96) for each F barcode separately
 ###############################################################################
 
-for fbarcode in $(ls "$work"/1_ff/*barcode*.fastq "$work"/1_fr/*barcode*.fastq \
-                    | sed 's/.*_\(barcode[0-9]*\)\.fastq$/\1/' | sort -u); do
-    mkdir -p "$work/2_r/$fbarcode"
-    cat "$work"/1_f[fr]/*_"$fbarcode".fastq > "$work/${fbarcode}_concat.fastq"
-    demux_sanger "$work/${fbarcode}_concat.fastq" "$work/2_r/$fbarcode" R
+for file in "$work"/1_f/*barcode*.fastq; do
+    f_barcode=${file##*_}
+    f_barcode=${f_barcode%.fastq}
+    rdir="$work/2_r/$f_barcode"
+    mkdir -p "$rdir"
+    demux_sanger "$file" "$rdir" R
 done
 
 ###############################################################################
@@ -80,22 +82,54 @@ done
 ###############################################################################
 
 # several files per barcode pair (read groups) are concatenated
+mkdir -p "$outdir/fastq"
+: > "$outdir/fastq/unclassified.fastq"
+for file in "$work"/1_f/*unclassified.fastq; do
+    cat "$file" >> "$outdir/fastq/unclassified.fastq"
+    
+done
+if [[ $(wc -l < "$outdir/fastq/unclassified.fastq") -gt 0 ]]; then
+    python "$cat_dir/scripts/cutadapt_viz.py" \
+        --reads "$outdir/fastq/unclassified.fastq" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
+        --outdir "$outdir/cutadapt_info/unclassified" \
+        --html "$outdir/cutadapt_viz/unclassified.html"
+fi
+
+
 for file in "$work"/2_r/*/*.fastq; do
     f_barcode=$(basename "$(dirname "$file")")
     r_barcode=${file##*_}
-    cat "$file" >> "$outdir/${f_barcode}_${r_barcode}"
+    r_barcode=${r_barcode%.fastq}
+
+    if [ "$viz" -eq 1 ]; then
+        # limiting cutadapt_viz to unclassified reads pre-trimming for now 
+        if [[ $r_barcode == *unclassified* ]]; then
+            if [[ $(wc -l < "$file") -gt 0 ]]; then
+                python "$cat_dir/scripts/cutadapt_viz.py" \
+                    --reads "$file" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
+                    --outdir "$outdir/cutadapt_info/${f_barcode}_${r_barcode}" \
+                    --html "$outdir/cutadapt_viz/${f_barcode}_${r_barcode}.html"
+            fi
+        fi
+    fi
+
+    # trim Illumina adapters while flattening the reads
+    cutadapt -e 0.1 -O 25 \
+        -g 'F_R=ACACTCTTTCCCTACACGACGCTCTTCCGATCT...AGATCGGAAGAGCGGTTCAGCAGGAATGCCGA' \
+        --revcomp \
+        --untrimmed-output "$outdir/fastq/untrimmed.${f_barcode}_${r_barcode}.fastq" \
+        -o "$outdir/fastq/trimmed.${f_barcode}_${r_barcode}.fastq" "$file"
+
 done
 
-: > "$outdir/unclassified.fastq"
-for file in "$work"/1_fr/*unclassified.fastq; do
-    cat "$file" >> "$outdir/unclassified.fastq"
-done
-
+echo "saving counts to ${outdir}/demux_stats.txt and compressing demultiplexed reads"
 : > "$outdir/demux_stats.txt"
-for file in "$outdir"/*.fastq; do
+for file in "$outdir"/fastq/*.fastq; do
     printf '%s\t%s\n' "$(basename "$file" .fastq)" "$(( $(wc -l < "$file") / 4 ))" \
         >> "$outdir/demux_stats.txt"
-    gzip "$file"
+    if [ "$keep" -eq 0 ]; then
+        gzip "$file"
+    fi
 done
 LC_ALL=C sort -o "$outdir/demux_stats.txt" "$outdir/demux_stats.txt"
 
