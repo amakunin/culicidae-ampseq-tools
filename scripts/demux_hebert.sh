@@ -5,7 +5,7 @@ set -euo pipefail
 shopt -s nullglob
 
 usage() {
-    echo "Usage: $0 --input FASTQ --output-dir DIR [--dorado PATH] [--threads N] [--keep-intermediates]" >&2
+    echo "Usage: $0 --input FASTQ --output-dir DIR [--dorado PATH] [--threads N] [--keep-intermediates] [--cutadapt-viz]" >&2
     exit 1
 }
 
@@ -139,6 +139,18 @@ for file in "$work"/3_r/*/*.fastq; do
     ont_f_barcode=$(basename "$(dirname "$file")")
     r_barcode=${file##*_}
     r_barcode=${r_barcode%.fastq}
+
+    if [ "$viz" -eq 1 ]; then
+        # limiting cutadapt_viz to unclassified reads pre-trimming for now 
+        if [[ $ont_f_barcode == *unclassified* ]] || [[ $r_barcode == *unclassified* ]]; then
+            if [[ $(wc -l < "$file") -gt 0 ]]; then
+                python "$cat_dir/scripts/cutadapt_viz.py" \
+                    --reads "$file" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
+                    --outdir "$outdir/cutadapt_info/${ont_f_barcode}_${r_barcode}" \
+                    --html "$outdir/cutadapt_viz/${ont_f_barcode}_${r_barcode}.html"
+            fi
+        fi
+    fi
     ## old version - no adapter trimming
     # cp "$file" "$outdir/fastq/${ont_f_barcode}_${r_barcode}.fastq"
     # trim Hebert adapters while flattening the reads
@@ -155,17 +167,6 @@ for file in "$outdir"/fastq/*.fastq; do
     ont_f_r_barcode=$(basename "$file" .fastq)
     printf '%s\t%s\n' "$ont_f_r_barcode" "$(( $(wc -l < "$file") / 4 ))" \
         >> "$outdir/demux_stats.txt"
-    if [ "$viz" -eq 1 ]; then
-        # limiting cutadapt_viz to unclassified reads for now
-        if [[ $ont_f_r_barcode == *unclassified* ]] || [[ $ont_f_r_barcode == *untrimmed* ]]; then
-            if [[ $(wc -l < "$file") -gt 0 ]]; then
-                python "$cat_dir/scripts/cutadapt_viz.py" \
-                    --reads "$file" --adapters "$cat_dir/assets/cutadapt_viz/adapters.yml" \
-                    --outdir "$outdir/cutadapt_info/$ont_f_r_barcode" \
-                    --html "$outdir/cutadapt_viz/$ont_f_r_barcode.html"
-            fi
-        fi
-    fi
     # compress the fastq file if not keeping intermediates
     if [[ "$keep" -eq 0 ]]; then
         gzip -v "$file"
